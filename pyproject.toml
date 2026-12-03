@@ -1,17 +1,17 @@
 [tool.poetry]
 name = "integration"
-version = "0.3.2"
+version = "1.0.0"
 description = ""
 authors = ["ESET Enterprise Integration <eset-enterprise-integration@eset.com>"]
 readme = "README.md"
 
 
 [tool.poetry.dependencies]
-python = "^3.9"
-aiohttp = "3.9.5"
-pydantic = "2.8.2"
-pyyaml = "6.0.1"
-python-dotenv = "1.0.1"
+python = "^3.12"
+aiohttp = "3.14.3"
+pydantic = "2.13.4"
+pyyaml = "6.0.3"
+python-dotenv = "1.2.3"
 
 
 [build-system]
