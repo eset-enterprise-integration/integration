@@ -1,9 +1,10 @@
 import asyncio
 import logging
+import re
 import typing as t
 from datetime import datetime, timedelta, timezone
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 from aiohttp.client_exceptions import ClientResponseError
 from pydantic import ValidationError
 
@@ -14,7 +15,12 @@ from integration.exceptions import (
     TokenRefreshException,
 )
 from integration.models import Config, DataSource, EnvVariables, TokenStorage
-from integration.models_data import Detection, Detections, Incident, Incidents
+from integration.models_data import Incident, Incidents, Indicator, Indicators
+
+# RFC 3339 date-time: "T"/"t"/space separator, optional fraction of any length, offset "Z"/"z" or ±HH:MM.
+RFC3339_RE = re.compile(
+    r"(?P<date>\d{4}-\d{2}-\d{2})[Tt ](?P<time>\d{2}:\d{2}:\d{2})(?:\.\d+)?(?P<offset>[Zz]|[+-]\d{2}:\d{2})"
+)
 
 
 class RequestSender:
@@ -47,7 +53,7 @@ class RequestSender:
 
             except ClientResponseError as e:
                 if e.headers:
-                    logging.info(f"Request-ID: {e.headers.get('Request-ID')}")
+                    logging.info(f"Request-ID: {e.headers.get('x-request-id')}")
 
                 if e.status == 202:
                     if headers and e.headers and e.headers.get("response-id"):
@@ -78,7 +84,7 @@ class RequestSender:
             url=f"{self.env_vars.oauth_url}/oauth/token",
             headers=headers,
             data=grant_type,
-            timeout=self.config.requests_timeout,
+            timeout=ClientTimeout(total=self.config.requests_timeout),
         ) as response:
             response_json = await response.json()
             if response.status >= 400:
@@ -95,7 +101,7 @@ class RequestSender:
         page_size: int,
         data_endpoint: str,
     ) -> t.Union[dict[str, t.Union[str, int]], t.Any]:
-        logging.info("Sending service request")
+        logging.info(f"Sending service request to endpoint: {data_endpoint}")
 
         async with session.get(
             self.env_vars.data_url + data_endpoint,
@@ -125,9 +131,14 @@ class RequestSender:
         if last_data_time:
             if "incidents" in data_endpoint:
                 params["filter"] = f"incident.create_time >= timestamp('{last_data_time}')"
+            elif "indicators" in data_endpoint:
+                params["startTime"] = last_data_time
             else:
+                # Delta endpoints: unused by current sources; kept for future Indicators delta API.
                 params["deltaToken"] = last_data_time
-        if next_page_token in ["", None] and last_data_time in ["", None]:
+        if "indicators" in data_endpoint:
+            params["view"] = "INDICATOR_VIEW_FULL"
+        elif next_page_token in ["", None] and last_data_time in ["", None]:
             params["deltaToken"] = "latest"
 
         return params
@@ -199,7 +210,7 @@ class TransformerData:
         lock: t.Optional[asyncio.Lock] = None,
         session: t.Optional[ClientSession] = None,
     ) -> t.Optional[tuple[t.Optional[str], bool]]:
-        data_model: t.Type[t.Union[Detections, Incidents]] = Incidents if "incidents" in endp else Detections
+        data_model: t.Type[t.Union[Incidents, Indicators]] = Incidents if "incidents" in endp else Indicators
         validated_data = self._validate_data(data, data_model)
 
         if not validated_data:
@@ -216,19 +227,21 @@ class TransformerData:
     ) -> t.Optional[tuple[t.Optional[str], bool]]:
         pass
 
-    def _update_time_generated(self, validated_data: t.List[t.Union[Detection, Incident]]) -> None:
+    def _update_time_generated(self, validated_data: t.Sequence[t.Union[Incident, Indicator]]) -> None:
         utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for data in validated_data:
             data.TimeGenerated = utc_now
 
     def _validate_data(
-        self, response_data: t.Optional[dict[str, t.Any]], data_model: t.Type[t.Union[Detections, Incidents]]
+        self,
+        response_data: t.Optional[dict[str, t.Any]],
+        data_model: t.Type[t.Union[Incidents, Indicators]],
     ) -> t.Optional[list[dict[str, t.Any]]]:
         if not response_data:
             logging.info("No new integration data")
             return None
 
-        data_key = "incidents" if data_model == Incidents else "createdDetections"
+        data_key = next(iter(data_model.model_fields))
 
         try:
             validated_data = data_model.model_validate(response_data)
@@ -238,7 +251,11 @@ class TransformerData:
         except ValidationError as e:
             logging.error(e)
             validated_data_list = []
-            single_data_model: type[t.Union[Detection, Incident]] = Detection if data_model == Detections else Incident
+            single_data_models: dict[type, type[t.Union[Incident, Indicator]]] = {
+                Incidents: Incident,
+                Indicators: Indicator,
+            }
+            single_data_model = single_data_models[data_model]
 
             for data in response_data.get(data_key, []):
                 try:
@@ -258,9 +275,20 @@ class LastDataTimeHandler:
         return (self.map_time_to_seconds_precision(cur_last_data_time) + timedelta(seconds=1)).isoformat() + "Z"
 
     def map_time_to_seconds_precision(self, date: str) -> datetime:
-        return datetime.strptime(date, "%Y-%m-%dT%H:%M:%S.%fZ" if "." in date else "%Y-%m-%dT%H:%M:%SZ").replace(
-            microsecond=0
-        )
+        """Parses an RFC 3339 date-time into a naive UTC datetime truncated to seconds."""
+        match = RFC3339_RE.fullmatch(date)
+        if not match:
+            raise ValueError(f"time data {date!r} is not an RFC 3339 date-time")
+        offset = "+00:00" if match["offset"] in ("Z", "z") else match["offset"]
+        parsed = datetime.fromisoformat(f"{match['date']}T{match['time']}{offset}")
+        return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def is_valid_timestamp(self, date: t.Optional[str]) -> bool:
+        try:
+            self.map_time_to_seconds_precision(str(date))
+        except ValueError:
+            return False
+        return True
 
     def get_last_data_time(self, data_source: DataSource, interval: int = 5) -> t.Optional[tuple[str, str]]:
         pass

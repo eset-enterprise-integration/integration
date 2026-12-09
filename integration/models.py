@@ -18,7 +18,7 @@ class TokenStorage:
         return self.__access_token
 
     @access_token.setter
-    def access_token(self, value: str) -> None:
+    def access_token(self, value: t.Optional[str]) -> None:
         self.__access_token = value
 
     @property
@@ -26,7 +26,7 @@ class TokenStorage:
         return self.__refresh_token
 
     @refresh_token.setter
-    def refresh_token(self, value: str) -> None:
+    def refresh_token(self, value: t.Optional[str]) -> None:
         self.__refresh_token = value
 
     @property
@@ -34,7 +34,7 @@ class TokenStorage:
         return self.__expiration_time
 
     @expiration_time.setter
-    def expiration_time(self, value: datetime) -> None:
+    def expiration_time(self, value: t.Optional[datetime]) -> None:
         self.__expiration_time = value
 
     def to_dict(self) -> dict[str, t.Any]:
@@ -46,9 +46,8 @@ class TokenStorage:
 
 
 class DataSource(Enum):
-    EI_ECOS = "/v2/detections:listDelta"
-    EP = "/v1/detections:listDelta"
-    INCIDENTS = "/v2/incidents"
+    INDICATORS = "/v3/indicators"
+    INCIDENTS = "/v3/incidents"
 
 
 class Config:
@@ -67,10 +66,6 @@ class EnvVariables:
         self.__username: t.Optional[str] = os.getenv("USERNAME_INTEGRATION")
         self.__password: t.Optional[str] = os.getenv("PASSWORD_INTEGRATION")
         self.interval: int = int(os.getenv("INTERVAL", 5)) if int(os.getenv("INTERVAL", 5)) >= 3 else 3
-
-        self.ep_instance: str = os.getenv("EP_INSTANCE", "").lower()
-        self.ei_instance: str = os.getenv("EI_INSTANCE", "").lower()
-        self.ecos_instance: str = os.getenv("ECOS_INSTANCE", "").lower()
 
         region = os.getenv("INSTANCE_REGION", "eu")
 

@@ -9,6 +9,9 @@ from aiohttp import ClientSession
 from integration.models import Config, DataSource, EnvVariables, TokenStorage
 from integration.utils import LastDataTimeHandler, RequestSender, TokenProvider, TransformerData
 
+DATA_KEYS = ("incidents", "indicators")
+PAGE_SIZE = 100
+
 
 class ServiceClient:
     def __init__(self) -> None:
@@ -48,8 +51,7 @@ class ServiceClient:
         start_time = time.time()
         try:
             await asyncio.gather(
-                self._process_integration(DataSource.EP, start_time),
-                self._process_integration(DataSource.EI_ECOS, start_time),
+                self._process_integration(DataSource.INDICATORS, start_time),
                 self._process_integration(DataSource.INCIDENTS, start_time),
             )
         except Exception as e:
@@ -59,18 +61,10 @@ class ServiceClient:
             await self.close()
 
     def _validate_if_run_instance(self, data_source: DataSource) -> bool:
-        if data_source == DataSource.EP and self.env_vars.ep_instance == "yes" and self.env_vars.ei_instance == "no":
+        if data_source == DataSource.INDICATORS:
             return True
-        if data_source == DataSource.EI_ECOS and (
-            self.env_vars.ei_instance == "yes" or self.env_vars.ecos_instance == "yes"
-        ):
-            return True
-        if (
-            data_source == DataSource.INCIDENTS
-            and (self.env_vars.ep_instance == "yes" or self.env_vars.ei_instance == "yes")
-            and self._validate_if_run_incidents()
-        ):
-            return True
+        if data_source == DataSource.INCIDENTS:
+            return self._validate_if_run_incidents()
         return False
 
     def _validate_if_run_incidents(self) -> bool:
@@ -122,11 +116,12 @@ class ServiceClient:
             response_data = await self._call_service(last_data_time_handler, next_page_token, data_endpoint=endp)
             next_page_token = response_data.get("nextPageToken") if response_data else ""
 
+            # Delta-token handling (nextDeltaToken) is unused by current sources; kept for future Indicators delta API.
             if (
                 response_data
                 and next_page_token == ""
                 and response_data.get("nextDeltaToken")
-                and not response_data.get("createdDetections")
+                and not any(response_data.get(k) for k in DATA_KEYS)
             ):
                 assert self._lock
                 async with self._lock:
@@ -135,7 +130,7 @@ class ServiceClient:
                     )
             if (
                 response_data
-                and any(response_data.get(v) for v in ("createdDetections", "incidents"))
+                and any(response_data.get(v) for v in DATA_KEYS)
                 and (time.time() - start_time) < (max_duration - 15)
             ):
                 cur_ld_time, successful_data_upload = await self.transformer_data.send_integration_data(  # type: ignore
@@ -156,7 +151,7 @@ class ServiceClient:
         self,
         last_data_time_handler: LastDataTimeHandler,
         next_page_token: t.Optional[str],
-        page_size: int = 100,
+        page_size: int = PAGE_SIZE,
         data_endpoint: str = "",
     ) -> t.Optional[dict[str, t.Any]]:
         logging.info(f"Service call initiated")
@@ -185,7 +180,7 @@ class ServiceClient:
                     page_size,
                     data_endpoint,
                 )
-                is_obtained = True if data and any(data.get(v) for v in ("createdDetections", "incidents")) else False
+                is_obtained = True if data and any(data.get(v) for v in DATA_KEYS) else False
                 logging.info(
                     f"Service call {data_endpoint} response data is {'obtained' if is_obtained else f'empty: {data}'}"
                 )
